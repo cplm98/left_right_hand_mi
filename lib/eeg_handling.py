@@ -54,13 +54,41 @@ def make_epochs(eeg, data_labels=DATA_LABELS, n_trial_labels=N_TRIAL_LABELS):
         }
     return eeg_epochs
 
-def calculate_bandpowers(single_channel_data, fs=FS):
+def calculate_single_channel_psd(single_channel_data, fs=FS):
     f, Pxx = welch(single_channel_data, fs=fs, nperseg=fs*2)
+    return f, Pxx
+
+def calculate_multichannel_psd(eeg_data_all_channels, fs=FS):
+    multichannel_psd = {}
+    for channel_i in range(eeg_data_all_channels.shape[0]):
+        f, Pxx = calculate_single_channel_psd(eeg_data_all_channels[channel_i, :])
+        multichannel_psd[str(channel_i)] = {
+            "f" : f,
+            "Pxx" : Pxx
+        }
+    return multichannel_psd
+
+def calculate_single_channel_bandpower(f, Pxx):
     band_names, band_masks = make_band_masks(f) # don't love this but it will work for now.
     band_pxx = np.where(band_masks, Pxx[:, None], 0.0)              # (n_freq, n_bands)
     bandpowers = np.trapezoid(band_pxx, f, axis=0)               # (n_bands,)
     bandpowers_dict = dict(zip(band_names, bandpowers))
-    return f, Pxx, bandpowers_dict
+    return bandpowers_dict
+
+def calculate_multichannel_bandpower(mult_channel_psd_dict):
+    multi_channel_bandpower_dict = {}
+    for key in mult_channel_psd_dict.keys():
+        multi_channel_bandpower_dict[key] = calculate_single_channel_bandpower(mult_channel_psd_dict[key]["f"], mult_channel_psd_dict[key]["Pxx"])
+    return multi_channel_bandpower_dict
+
+def print_bandpower_summary(bandpowers_dict):
+    for key in bandpowers_dict:
+        print("key: ", key)
+        print(f"bandpower: {bandpowers_dict[key]:,.2f}")
+
+def trim_psd_frequencies(f, Pxx, lo_bound, up_bound): # drop unwanted frequencies
+    frequency_mask = (f[:] >= lo_bound) & (f[:] <= up_bound)
+    return f[frequency_mask], Pxx[frequency_mask]
 
 
 # ---------- Filtering utilities ----------
