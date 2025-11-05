@@ -9,13 +9,36 @@ const legendContainer = document.getElementById("channel-legend");
 const legendList = document.getElementById("legend-list");
 const selectAllButton = document.getElementById("select-all");
 const deselectAllButton = document.getElementById("deselect-all");
+const epochControls = document.getElementById("epoch-controls");
+const epochSlider = document.getElementById("epoch-slider");
+const epochLabel = document.getElementById("epoch-label");
+const prevEpochButton = document.getElementById("prev-epoch");
+const nextEpochButton = document.getElementById("next-epoch");
 
 let traceVisibility = [];
+let lastChannelNames = [];
+const channelVisibility = new Map();
+let visibilityKey = null;
 
-async function fetchChannels(filename, segment) {
+const epochState = {
+  index: 0,
+  count: 1,
+};
+
+function ensureVisibilityKey(key) {
+  if (visibilityKey !== key) {
+    channelVisibility.clear();
+    visibilityKey = key;
+  }
+}
+
+async function fetchChannels(filename, segment, epoch) {
   const params = new URLSearchParams({ file: filename });
   if (segment) {
     params.append("segment", segment);
+  }
+  if (Number.isInteger(epoch)) {
+    params.append("epoch", String(epoch));
   }
   const response = await fetch(`/data?${params.toString()}`);
   if (!response.ok) {
@@ -53,7 +76,35 @@ function updateSegments(segments, activeSegment) {
       : segments[0];
 }
 
-function buildLegend(payload) {
+function updateEpochControls(payload) {
+  if (!epochControls || !epochSlider || !epochLabel) {
+    return;
+  }
+
+  const epochCount = payload.epochCount || 1;
+  const epochIndex = payload.epoch || 0;
+  epochState.count = epochCount;
+  epochState.index = Math.min(Math.max(epochIndex, 0), epochCount - 1);
+
+  if (epochCount > 1) {
+    epochControls.hidden = false;
+    epochSlider.disabled = false;
+    epochSlider.min = "1";
+    epochSlider.max = String(epochCount);
+    epochSlider.value = String(epochState.index + 1);
+    epochLabel.textContent = `Epoch ${epochState.index + 1} / ${epochCount}`;
+    if (prevEpochButton) {
+      prevEpochButton.disabled = epochState.index === 0;
+    }
+    if (nextEpochButton) {
+      nextEpochButton.disabled = epochState.index >= epochCount - 1;
+    }
+  } else {
+    epochControls.hidden = true;
+  }
+}
+
+function buildLegend(payload, channelNames) {
   if (!legendContainer || !legendList) {
     return;
   }
@@ -62,12 +113,18 @@ function buildLegend(payload) {
   traceVisibility = payload.channels.map(() => true);
 
   payload.channels.forEach((channel, idx) => {
+    const name = channelNames[idx];
+    const visible = channelVisibility.has(name)
+      ? channelVisibility.get(name)
+      : true;
+    traceVisibility[idx] = visible;
+
     const item = document.createElement("label");
     item.className = "legend-item";
 
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
-    checkbox.checked = true;
+    checkbox.checked = visible;
     checkbox.dataset.traceIndex = String(idx);
 
     const span = document.createElement("span");
@@ -76,10 +133,11 @@ function buildLegend(payload) {
     checkbox.addEventListener("change", (event) => {
       const target = event.target;
       const traceIndex = Number(target.dataset.traceIndex);
-      const visible = target.checked;
-      traceVisibility[traceIndex] = visible;
+      const isVisible = target.checked;
+      traceVisibility[traceIndex] = isVisible;
+      channelVisibility.set(name, isVisible);
       if (plotArea && plotArea.data) {
-        Plotly.restyle(plotArea, { visible: visible ? true : false }, [
+        Plotly.restyle(plotArea, { visible: isVisible ? true : "legendonly" }, [
           traceIndex,
         ]);
       }
@@ -96,6 +154,11 @@ async function renderPlot(payload) {
     return;
   }
 
+  const channelNames = payload.channels.map(
+    (channel, idx) => channel.name || `Channel ${idx + 1}`,
+  );
+  lastChannelNames = channelNames;
+
   const xLabel = payload.sampleRate
     ? `Time (s) @ ${payload.sampleRate} Hz`
     : "Sample index";
@@ -104,12 +167,20 @@ async function renderPlot(payload) {
       ? payload.time.map((x) => x / payload.sampleRate)
       : payload.time;
 
-  const traces = payload.channels.map((channel) => ({
-    x: timeAxis,
-    y: channel.values,
-    mode: "lines",
-    name: channel.name,
-  }));
+  const traces = payload.channels.map((channel, idx) => {
+    const name = channelNames[idx];
+    const visible = channelVisibility.has(name)
+      ? channelVisibility.get(name)
+      : true;
+    traceVisibility[idx] = visible;
+    return {
+      x: timeAxis,
+      y: channel.values,
+      mode: "lines",
+      name: channel.name,
+      visible: visible ? true : "legendonly",
+    };
+  });
 
   const layout = {
     title: `${payload.segment} · ${payload.file}`,
@@ -125,7 +196,7 @@ async function renderPlot(payload) {
     displaylogo: false,
   });
 
-  buildLegend(payload);
+  buildLegend(payload, channelNames);
   Plotly.Plots.resize(plotArea);
 }
 
@@ -138,13 +209,17 @@ async function loadSelectedFile() {
 
   const segment =
     segmentSelect && !segmentSelect.disabled ? segmentSelect.value : undefined;
+  const epoch =
+    epochControls && !epochControls.hidden ? epochState.index : undefined;
 
   statusText.textContent = `Loading ${filename}${
     segment ? ` (${segment})` : ""
-  } ...`;
+  }${epoch !== undefined ? ` · Epoch ${epoch + 1}` : ""} ...`;
   try {
-    const payload = await fetchChannels(filename, segment);
+    const payload = await fetchChannels(filename, segment, epoch);
+    ensureVisibilityKey(`${payload.file}:${payload.segment}`);
     updateSegments(payload.segments, payload.segment);
+    updateEpochControls(payload);
     await renderPlot(payload);
     const segmentLabel = payload.segment ?? "segment";
     const rateText = payload.sampleRate ? ` @ ${payload.sampleRate} Hz` : "";
@@ -153,7 +228,11 @@ async function loadSelectedFile() {
       payload.availableChannels == null
         ? `${payload.channelCount} channels`
         : `${payload.channelCount}/${payload.availableChannels} channels`;
-    statusText.textContent = `Showing ${filename} • ${segmentLabel} (${channelSummary}, ${payload.time.length} samples${rateText}).`;
+    const epochSummary =
+      payload.epochCount && payload.epochCount > 1
+        ? ` • Epoch ${epochState.index + 1} / ${epochState.count}`
+        : "";
+    statusText.textContent = `Showing ${filename} • ${segmentLabel} (${channelSummary}, ${payload.time.length} samples${rateText})${epochSummary}.`;
   } catch (error) {
     console.error(error);
     statusText.textContent = error.message;
@@ -161,10 +240,6 @@ async function loadSelectedFile() {
       Plotly.purge(plotArea);
     }
   }
-}
-
-if (loadButton) {
-  loadButton.addEventListener("click", loadSelectedFile);
 }
 
 function setAllTraces(visible) {
@@ -180,11 +255,16 @@ function setAllTraces(visible) {
     checkbox.checked = visible;
     traceVisibility[traceIndex] = visible;
   });
+  lastChannelNames.forEach((name) => channelVisibility.set(name, visible));
   if (plotArea && plotArea.data) {
-    const flag = visible ? true : false;
+    const flag = visible ? true : "legendonly";
     const indices = traceVisibility.map((_, idx) => idx);
     Plotly.restyle(plotArea, { visible: flag }, indices);
   }
+}
+
+if (loadButton) {
+  loadButton.addEventListener("click", loadSelectedFile);
 }
 
 if (selectAllButton) {
@@ -196,15 +276,61 @@ if (deselectAllButton) {
 }
 
 if (select) {
-  select.addEventListener("change", () => loadSelectedFile());
+  select.addEventListener("change", () => {
+    epochState.index = 0;
+    loadSelectedFile();
+  });
 }
 
 if (segmentSelect) {
-  segmentSelect.addEventListener("change", () => loadSelectedFile());
+  segmentSelect.addEventListener("change", () => {
+    epochState.index = 0;
+    loadSelectedFile();
+  });
 }
 
 if (select && select.options.length > 0) {
   loadSelectedFile();
+}
+
+if (epochSlider) {
+  epochSlider.addEventListener("input", (event) => {
+    const value = Number(event.target.value) || 1;
+    if (epochLabel) {
+      epochLabel.textContent = `Epoch ${value} / ${epochState.count}`;
+    }
+  });
+  epochSlider.addEventListener("change", (event) => {
+    const value = Number(event.target.value) || 1;
+    epochState.index = Math.min(Math.max(value - 1, 0), epochState.count - 1);
+    loadSelectedFile();
+  });
+}
+
+if (prevEpochButton) {
+  prevEpochButton.addEventListener("click", () => {
+    if (epochState.index <= 0) {
+      return;
+    }
+    epochState.index -= 1;
+    if (epochSlider) {
+      epochSlider.value = String(epochState.index + 1);
+    }
+    loadSelectedFile();
+  });
+}
+
+if (nextEpochButton) {
+  nextEpochButton.addEventListener("click", () => {
+    if (epochState.index >= epochState.count - 1) {
+      return;
+    }
+    epochState.index += 1;
+    if (epochSlider) {
+      epochSlider.value = String(epochState.index + 1);
+    }
+    loadSelectedFile();
+  });
 }
 
 function toggleFullscreen() {

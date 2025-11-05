@@ -160,7 +160,10 @@ def downsample(channels: np.ndarray, max_points: int) -> Tuple[np.ndarray, np.nd
 
 
 def load_channels(
-    file_path: Path, segment: str | None = None, channel_count: int | None = None
+    file_path: Path,
+    segment: str | None = None,
+    channel_count: int | None = None,
+    epoch_index: int | None = None,
 ) -> Dict[str, Iterable]:
     """Load channels from selected segment; default returns all available channels."""
     print(f"[load_channels] file={file_path.name} requested_segment={segment} limit={channel_count}")
@@ -192,9 +195,34 @@ def load_channels(
 
     segment_matrix = segments[target_segment]
     available_channels = segment_matrix.shape[0]
-    channels = segment_matrix
+
+    epoch_count = 1
+    epoch_idx = 0
+    samples_per_epoch = segment_matrix.shape[1]
+    segment_slice = segment_matrix
+
+    if target_segment in ERD_DATASETS:
+        trial_key = ERD_DATASETS[target_segment]["trial_key"]
+        trial_count_raw = eeg_data.get(trial_key)
+        if isinstance(trial_count_raw, (int, np.integer)):
+            trial_count = int(trial_count_raw)
+            if trial_count > 0:
+                total_samples = segment_matrix.shape[1]
+                samples = total_samples // trial_count
+                if samples * trial_count == total_samples:
+                    epoch_count = trial_count
+                    samples_per_epoch = samples
+                    epoch_idx = int(
+                        np.clip(epoch_index if epoch_index is not None else 0, 0, trial_count - 1)
+                    )
+                    reshaped = segment_matrix.reshape(
+                        available_channels, samples_per_epoch, trial_count, order="F"
+                    )
+                    segment_slice = reshaped[:, :, epoch_idx]
+
+    channels = segment_slice
     if channel_count is not None:
-        channels = segment_matrix[:channel_count]
+        channels = channels[:channel_count]
 
     channel_total = channels.shape[0]
     print(
@@ -225,6 +253,9 @@ def load_channels(
         "sampleRate": sample_rate,
         "channelCount": channel_total,
         "availableChannels": available_channels,
+        "epoch": epoch_idx,
+        "epochCount": epoch_count,
+        "samplesPerEpoch": samples_per_epoch,
         "time": time_axis,
         "channels": [
             {
@@ -696,13 +727,20 @@ def get_data():
     if not filename:
         abort(400, "Missing file parameter.")
     segment = request.args.get("segment")
+    epoch_param = request.args.get("epoch")
+    epoch_index = None
+    if epoch_param not in (None, ""):
+        try:
+            epoch_index = int(epoch_param)
+        except ValueError:
+            abort(400, "Invalid epoch parameter.")
 
     target_path = DATA_DIR / filename
     if not target_path.is_file():
         abort(404, f"{filename} not found.")
 
     try:
-        payload = load_channels(target_path, segment=segment)
+        payload = load_channels(target_path, segment=segment, epoch_index=epoch_index)
     except Exception as exc:  # pragma: no cover - surfaced to client
         abort(500, f"Failed to load {filename}: {exc}")
 

@@ -2,6 +2,8 @@ from scipy.io import loadmat
 import numpy as np
 from scipy.signal import welch, butter, filtfilt, iirnotch
 
+# ---------- Constants ----------
+
 # Pre-decided trial names containing time series data.
 DATA_LABELS = [
     "movement_left",
@@ -25,6 +27,8 @@ BANDS = {
 }
 
 FS = 512
+
+# ---------- Epoch and Trial Creation Utilities ----------
 
 def make_band_masks(f, bands=BANDS):
     """
@@ -53,6 +57,8 @@ def make_epochs(eeg, data_labels=DATA_LABELS, n_trial_labels=N_TRIAL_LABELS):
             "aux_data" : aux_data
         }
     return eeg_epochs
+
+# ---------- PSD Utilities ----------
 
 def calculate_single_channel_psd(single_channel_data, fs=FS):
     f, Pxx = welch(single_channel_data, fs=fs, nperseg=fs*2)
@@ -159,7 +165,7 @@ def notch_harmonics(data, fs, base=60.0, n_harmonics=3, q=30.0, nyquist_guard=0.
 
 def apply_basic_filters(
     data,
-    fs,
+    fs=FS,
     hp=1.0,
     lp=40.0,
     notch_base=60.0,

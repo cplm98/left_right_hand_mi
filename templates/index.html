@@ -9,9 +9,15 @@
   </head>
   <body>
     <main>
-      <header>
-        <h1>EEG Channel Viewer</h1>
-        <p>Inspect the first three channels from motor imagery sessions.</p>
+      <header class="page-header">
+        <div>
+          <h1>EEG Channel Viewer</h1>
+          <p>Inspect the first three channels from motor imagery sessions.</p>
+        </div>
+        <nav class="page-nav">
+          <a href="/" aria-current="page">EEG viewer</a>
+          <a href="/erd">ERD viewer</a>
+        </nav>
       </header>
       <section class="controls">
         <label for="file-select">MAT file</label>
@@ -28,6 +34,12 @@
         <select id="segment-select">
           <option disabled selected>Select a file first</option>
         </select>
+        <div class="epoch-controls" id="epoch-controls" hidden>
+          <button type="button" id="prev-epoch" aria-label="Previous epoch">←</button>
+          <input type="range" id="epoch-slider" min="1" max="1" value="1">
+          <button type="button" id="next-epoch" aria-label="Next epoch">→</button>
+          <span id="epoch-label">Epoch 1 / 1</span>
+        </div>
         <button id="load-button" type="button">Load</button>
         <p id="status" role="status"></p>
       </section>
