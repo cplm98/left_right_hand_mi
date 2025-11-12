@@ -26,6 +26,15 @@ BANDS = {
     "gamma_band": (30, 45)
 }
 
+# Extracted from the paper - aligns trial # with type of noise.
+NOISE_LABELS = {
+    "0": "eye blinking",
+    "1": "eyeball movement up/down",
+    "2": "eyeball movement left/right",
+    "3": "head movement",
+    "4": "jaw clenching"
+}
+
 FS = 512
 
 # ---------- Epoch and Trial Creation Utilities ----------
