@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>EEG PSD Explorer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Power Spectral Density</h1>
+          <p>Experiment with filters and compare PSDs for individual channels and epochs.</p>
+        </div>
+        <nav class="page-nav">
+          <a href="/">EEG viewer</a>
+          <a href="/erd">ERD viewer</a>
+          <a href="/psd" aria-current="page">PSD viewer</a>
+        </nav>
+      </header>
+      <section class="controls erd-controls">
+        <label for="psd-file">MAT file</label>
+        <select id="psd-file">
+          {% for file in config["files"] %}
+            <option value="{{ file }}">{{ file }}</option>
+          {% endfor %}
+        </select>
+        <label for="psd-segment">Segment</label>
+        <select id="psd-segment">
+          <option disabled selected>Select a file first</option>
+        </select>
+        <div class="epoch-controls" id="psd-epoch-controls" hidden>
+          <button type="button" id="psd-prev-epoch" aria-label="Previous epoch">←</button>
+          <input type="range" id="psd-epoch-slider" min="1" max="1" value="1">
+          <button type="button" id="psd-next-epoch" aria-label="Next epoch">→</button>
+          <span id="psd-epoch-label">Epoch 1 / 1</span>
+        </div>
+        <button id="psd-load" type="button">Load</button>
+        <p id="psd-status" role="status"></p>
+      </section>
+      <section class="filter-controls" aria-label="Filtering options">
+        <div class="filter-group">
+          <label for="psd-hp">High-pass (Hz)</label>
+          <input type="number" step="0.1" id="psd-hp" value="{{ config['filters']['hp'] }}">
+        </div>
+        <div class="filter-group">
+          <label for="psd-lp">Low-pass (Hz)</label>
+          <input type="number" step="0.1" id="psd-lp" value="{{ config['filters']['lp'] }}">
+        </div>
+        <div class="filter-group">
+          <label for="psd-notch-base">Notch base (Hz)</label>
+          <input type="number" step="0.1" id="psd-notch-base" value="{{ config['filters']['notchBase'] }}">
+        </div>
+        <div class="filter-group">
+          <label for="psd-notch-harmonics">Notch harmonics</label>
+          <input type="number" step="1" id="psd-notch-harmonics" value="{{ config['filters']['notchHarmonics'] }}">
+        </div>
+        <div class="filter-group">
+          <label for="psd-notch-q">Notch Q</label>
+          <input type="number" step="1" id="psd-notch-q" value="{{ config['filters']['notchQ'] }}">
+        </div>
+        <div class="filter-group">
+          <label for="psd-order">Filter order</label>
+          <input type="number" step="1" id="psd-order" value="{{ config['filters']['order'] }}">
+        </div>
+        <p class="filter-note">Leave blank to use defaults. Set 0 to disable a filter stage.</p>
+      </section>
+      <section id="psd-summary" class="erd-summary"></section>
+      <div class="viewer">
+        <section id="psd-plot-section" aria-label="PSD plot">
+          <div id="psd-plot" class="erd-plot"></div>
+        </section>
+        <aside id="psd-channel-legend" class="channel-legend" aria-label="Channels">
+          <div class="legend-header">
+            <h2>Channels</h2>
+            <div class="legend-actions">
+              <button id="psd-select-all" type="button">Select all</button>
+              <button id="psd-deselect-all" type="button">Deselect all</button>
+            </div>
+          </div>
+          <div id="psd-legend-list" class="legend-list" role="listbox" aria-multiselectable="true"></div>
+        </aside>
+      </div>
+    </main>
+    <script>
+      window.PSD_CONFIG = {{ config | tojson }};
+    </script>
+    <script src="{{ url_for('static', filename='psd.js') }}"></script>
+  </body>
+</html>

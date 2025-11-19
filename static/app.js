@@ -14,6 +14,7 @@ const epochSlider = document.getElementById("epoch-slider");
 const epochLabel = document.getElementById("epoch-label");
 const prevEpochButton = document.getElementById("prev-epoch");
 const nextEpochButton = document.getElementById("next-epoch");
+const segmentNote = document.getElementById("segment-note");
 
 let traceVisibility = [];
 let lastChannelNames = [];
@@ -220,6 +221,11 @@ async function loadSelectedFile() {
     ensureVisibilityKey(`${payload.file}:${payload.segment}`);
     updateSegments(payload.segments, payload.segment);
     updateEpochControls(payload);
+    if (segmentNote) {
+      segmentNote.textContent = payload.segmentLabel
+        ? `Segment label: ${payload.segmentLabel}`
+        : "";
+    }
     await renderPlot(payload);
     const segmentLabel = payload.segment ?? "segment";
     const rateText = payload.sampleRate ? ` @ ${payload.sampleRate} Hz` : "";

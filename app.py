@@ -8,7 +8,7 @@ from flask import Flask, abort, jsonify, render_template, request
 from scipy.io import loadmat
 from scipy.interpolate import griddata
 from scipy.signal import welch
-from lib import apply_basic_filters
+from lib import apply_basic_filters, calculate_single_channel_psd
 
 APP_ROOT = Path(__file__).resolve().parent
 DATA_DIR = APP_ROOT / "Data"
@@ -54,6 +54,14 @@ DEFAULT_FILTERS = {
     "order": 4,
 }
 DEFAULT_BASELINE_SAMPLES = 1000
+
+NOISE_LABELS = {
+    "0": "Eye blinking",
+    "1": "Eyeball movement up/down",
+    "2": "Eyeball movement left/right",
+    "3": "Head movement",
+    "4": "Jaw clenching",
+}
 
 app = Flask(__name__)
 
@@ -159,31 +167,16 @@ def downsample(channels: np.ndarray, max_points: int) -> Tuple[np.ndarray, np.nd
     return channels[:, indices], indices
 
 
-def load_channels(
-    file_path: Path,
-    segment: str | None = None,
-    channel_count: int | None = None,
-    epoch_index: int | None = None,
-) -> Dict[str, Iterable]:
-    """Load channels from selected segment; default returns all available channels."""
-    print(f"[load_channels] file={file_path.name} requested_segment={segment} limit={channel_count}")
-    eeg_data = load_eeg_struct(file_path)
-
+def select_segment(eeg_data: MutableMapping[str, object], requested: str | None):
     segments = extract_segments(eeg_data)
     if not segments:
         raise ValueError("No 2D array with at least three channels found.")
 
     ordered_segments = rank_segments(segments)
-    print(
-        f"[load_channels] available_segments={ordered_segments[:10]}"
-        + ("..." if len(ordered_segments) > 10 else "")
-    )
+    if requested and requested not in segments:
+        requested = None
 
-    if segment and segment not in segments:
-        print(f"[load_channels] segment '{segment}' not found, falling back.")
-        segment = None
-
-    target_segment = segment or (
+    target_segment = requested or (
         "movement_left"
         if "movement_left" in segments
         else "rest"
@@ -193,13 +186,21 @@ def load_channels(
     if target_segment not in segments:
         raise ValueError(f"Segment '{target_segment}' not available.")
 
-    segment_matrix = segments[target_segment]
-    available_channels = segment_matrix.shape[0]
+    return target_segment, segments[target_segment], ordered_segments
 
+
+def slice_segment_epoch(
+    target_segment: str,
+    segment_matrix: np.ndarray,
+    eeg_data: MutableMapping[str, object],
+    epoch_index: int | None = None,
+):
+    available_channels = segment_matrix.shape[0]
     epoch_count = 1
     epoch_idx = 0
     samples_per_epoch = segment_matrix.shape[1]
     segment_slice = segment_matrix
+    segment_label = target_segment
 
     if target_segment in ERD_DATASETS:
         trial_key = ERD_DATASETS[target_segment]["trial_key"]
@@ -219,6 +220,77 @@ def load_channels(
                         available_channels, samples_per_epoch, trial_count, order="F"
                     )
                     segment_slice = reshaped[:, :, epoch_idx]
+    elif target_segment.startswith("noise"):
+        segment_label = NOISE_LABELS.get(target_segment.split("_")[-1], target_segment)
+        total_samples = segment_matrix.shape[1]
+        half = total_samples // 2
+        if half > 0:
+            epoch_count = 2
+            samples_per_epoch = half
+            epoch_idx = int(np.clip(epoch_index if epoch_index is not None else 0, 0, epoch_count - 1))
+            reshaped = segment_matrix.reshape(
+                available_channels, samples_per_epoch, epoch_count, order="F"
+            )
+            segment_slice = reshaped[:, :, epoch_idx]
+
+    return segment_slice, epoch_idx, epoch_count, samples_per_epoch, segment_label, available_channels
+
+
+def normalize_filter_options(filter_options: Dict[str, float] | None, fs: int):
+    opts = filter_options or {}
+    nyquist = fs / 2.0
+    hp_val = opts.get("hp", DEFAULT_FILTERS["hp"])
+    lp_val = opts.get("lp", DEFAULT_FILTERS["lp"])
+
+    hp_cutoff = hp_val if hp_val and 0 < hp_val < nyquist else None
+    lp_cutoff = lp_val if lp_val and 0 < lp_val < nyquist else None
+    if hp_cutoff is not None and lp_cutoff is not None and lp_cutoff <= hp_cutoff:
+        raise ValueError("Low-pass cutoff must be greater than high-pass cutoff.")
+
+    notch_base = opts.get("notch_base", DEFAULT_FILTERS["notch_base"])
+    notch_base_val = notch_base if notch_base and 0 < notch_base < nyquist else None
+    notch_q = opts.get("notch_q", DEFAULT_FILTERS["notch_q"])
+    notch_q_val = notch_q if notch_q and notch_q > 0 else 30.0
+    n_harmonics = opts.get("n_harmonics", DEFAULT_FILTERS["n_harmonics"])
+    n_harmonics_val = max(0, int(n_harmonics)) if n_harmonics is not None else 0
+    filter_order = max(1, int(opts.get("order", DEFAULT_FILTERS["order"])))
+
+    filters_used = {
+        "hp": hp_cutoff,
+        "lp": lp_cutoff,
+        "notchBase": notch_base_val,
+        "notchHarmonics": n_harmonics_val,
+        "notchQ": notch_q_val if notch_base_val else None,
+        "order": filter_order,
+    }
+
+    return hp_cutoff, lp_cutoff, notch_base_val, n_harmonics_val, notch_q_val, filter_order, filters_used
+
+
+def load_channels(
+    file_path: Path,
+    segment: str | None = None,
+    channel_count: int | None = None,
+    epoch_index: int | None = None,
+) -> Dict[str, Iterable]:
+    """Load channels from selected segment; default returns all available channels."""
+    print(f"[load_channels] file={file_path.name} requested_segment={segment} limit={channel_count}")
+    eeg_data = load_eeg_struct(file_path)
+
+    target_segment, segment_matrix, ordered_segments = select_segment(eeg_data, segment)
+    print(
+        f"[load_channels] available_segments={ordered_segments[:10]}"
+        + ("..." if len(ordered_segments) > 10 else "")
+    )
+
+    (
+        segment_slice,
+        epoch_idx,
+        epoch_count,
+        samples_per_epoch,
+        segment_label,
+        available_channels,
+    ) = slice_segment_epoch(target_segment, segment_matrix, eeg_data, epoch_index)
 
     channels = segment_slice
     if channel_count is not None:
@@ -253,6 +325,7 @@ def load_channels(
         "sampleRate": sample_rate,
         "channelCount": channel_total,
         "availableChannels": available_channels,
+        "segmentLabel": segment_label,
         "epoch": epoch_idx,
         "epochCount": epoch_count,
         "samplesPerEpoch": samples_per_epoch,
@@ -460,33 +533,15 @@ def compute_epoch_erd(
     if samples_per_trial * trial_count != total_samples:
         raise ValueError("Samples do not divide evenly into trials.")
 
-    filter_opts = filter_options or {}
-    hp_val = filter_opts.get("hp", DEFAULT_FILTERS["hp"])
-    lp_val = filter_opts.get("lp", DEFAULT_FILTERS["lp"])
-    notch_base = filter_opts.get("notch_base", DEFAULT_FILTERS["notch_base"])
-    n_harmonics = filter_opts.get("n_harmonics", DEFAULT_FILTERS["n_harmonics"])
-    notch_q = filter_opts.get("notch_q", DEFAULT_FILTERS["notch_q"])
-    filter_order = max(1, int(filter_opts.get("order", DEFAULT_FILTERS["order"])))
-
-    nyquist = fs / 2.0
-    hp_cutoff = hp_val if hp_val and 0 < hp_val < nyquist else None
-    lp_cutoff = lp_val if lp_val and 0 < lp_val < nyquist else None
-    if hp_cutoff is not None and lp_cutoff is not None and lp_cutoff <= hp_cutoff:
-        raise ValueError("Low-pass cutoff must be greater than high-pass cutoff.")
-
-    notch_base_val = notch_base if notch_base and 0 < notch_base < nyquist else None
-    notch_q_val = notch_q if notch_q and notch_q > 0 else 30.0
-    n_harmonics_val = int(n_harmonics) if n_harmonics is not None else 0
-    n_harmonics_val = max(0, n_harmonics_val)
-
-    filters_used = {
-        "hp": hp_cutoff,
-        "lp": lp_cutoff,
-        "notchBase": notch_base_val,
-        "notchHarmonics": n_harmonics_val,
-        "notchQ": notch_q_val if notch_base_val else None,
-        "order": filter_order,
-    }
+    (
+        hp_cutoff,
+        lp_cutoff,
+        notch_base_val,
+        n_harmonics_val,
+        notch_q_val,
+        filter_order,
+        filters_used,
+    ) = normalize_filter_options(filter_options, fs)
 
     eeg_filtered = apply_basic_filters(
         eeg_channels,
@@ -690,6 +745,91 @@ def compute_epoch_erd(
     }
 
 
+def compute_psd_payload(
+    file_path: Path,
+    segment: str | None,
+    epoch_index: int | None,
+    filter_options: Dict[str, float] | None = None,
+) -> Dict[str, object]:
+    eeg_data = load_eeg_struct(file_path)
+    target_segment, segment_matrix, ordered_segments = select_segment(eeg_data, segment)
+    (
+        segment_slice,
+        epoch_idx,
+        epoch_count,
+        samples_per_epoch,
+        segment_label,
+        available_channels,
+    ) = slice_segment_epoch(target_segment, segment_matrix, eeg_data, epoch_index)
+
+    fs_value = eeg_data.get("srate")
+    if not isinstance(fs_value, (int, np.integer)):
+        raise ValueError("Sample rate 'srate' missing or invalid.")
+    fs = int(fs_value)
+
+    if available_channels == 0:
+        raise ValueError("No channels available for PSD.")
+
+    (
+        hp_cutoff,
+        lp_cutoff,
+        notch_base_val,
+        n_harmonics_val,
+        notch_q_val,
+        filter_order,
+        filters_used,
+    ) = normalize_filter_options(filter_options, fs)
+
+    filtered = apply_basic_filters(
+        segment_slice,
+        fs,
+        hp=hp_cutoff,
+        lp=lp_cutoff,
+        notch_base=notch_base_val,
+        n_harm=n_harmonics_val,
+        q=notch_q_val,
+        order=filter_order,
+    )
+    psd_channels = []
+    freq_mask = None
+    trimmed_freqs = None
+    for idx in range(filtered.shape[0]):
+        freqs, pxx = calculate_single_channel_psd(filtered[idx], fs)
+        if freq_mask is None:
+            freq_mask = freqs <= 60.0
+            trimmed_freqs = freqs[freq_mask]
+        values = pxx[freq_mask]
+        psd_channels.append(
+            {
+                "index": idx + 1,
+                "name": f"Ch {idx + 1}",
+                "values": values.tolist(),
+            }
+        )
+
+    print(
+        "[compute_psd_payload]",
+        file_path.name,
+        target_segment,
+        f"epoch={epoch_idx + 1}/{epoch_count}",
+    )
+
+    return {
+        "file": file_path.name,
+        "segments": ordered_segments,
+        "segment": target_segment,
+        "segmentLabel": segment_label,
+        "channelCount": available_channels,
+        "epoch": epoch_idx,
+        "epochCount": epoch_count,
+        "samplesPerEpoch": samples_per_epoch,
+        "filters": filters_used,
+        "frequencies": trimmed_freqs.tolist() if trimmed_freqs is not None else [],
+        "channels": psd_channels,
+        "sampleRate": fs,
+    }
+
+
 @app.route("/")
 def index():
     files = list_mat_files(DATA_DIR)
@@ -719,6 +859,21 @@ def erd():
         "filters": filter_defaults,
     }
     return render_template("erd.html", config=config)
+
+
+@app.route("/psd")
+def psd():
+    files = list_mat_files(DATA_DIR)
+    filter_defaults = {
+        "hp": DEFAULT_FILTERS["hp"],
+        "lp": DEFAULT_FILTERS["lp"],
+        "notchBase": DEFAULT_FILTERS["notch_base"],
+        "notchHarmonics": DEFAULT_FILTERS["n_harmonics"],
+        "notchQ": DEFAULT_FILTERS["notch_q"],
+        "order": DEFAULT_FILTERS["order"],
+    }
+    config = {"files": files, "filters": filter_defaults}
+    return render_template("psd.html", config=config)
 
 
 @app.route("/data")
@@ -805,6 +960,55 @@ def get_erd_data():
         abort(400, str(exc))
     except Exception as exc:  # pragma: no cover - surfaced to client
         abort(500, f"Failed to compute ERD for {filename}: {exc}")
+
+    return jsonify(payload)
+
+
+@app.route("/psd/data")
+def get_psd_data():
+    filename = request.args.get("file")
+    if not filename:
+        abort(400, "Missing file parameter.")
+
+    segment = request.args.get("segment")
+
+    epoch_param = request.args.get("epoch")
+    epoch_index = None
+    if epoch_param not in (None, ""):
+        try:
+            epoch_index = int(epoch_param)
+        except ValueError:
+            abort(400, "Invalid epoch parameter.")
+
+    try:
+        filter_options = {
+            "hp": parse_optional_float_arg("hp"),
+            "lp": parse_optional_float_arg("lp"),
+            "notch_base": parse_optional_float_arg("notchBase"),
+            "n_harmonics": parse_optional_int_arg("notchHarmonics"),
+            "notch_q": parse_optional_float_arg("notchQ"),
+            "order": parse_optional_int_arg("order"),
+        }
+    except ValueError as exc:
+        abort(400, str(exc))
+
+    filter_options = {k: v for k, v in filter_options.items() if v is not None}
+
+    target_path = DATA_DIR / filename
+    if not target_path.is_file():
+        abort(404, f"{filename} not found.")
+
+    try:
+        payload = compute_psd_payload(
+            target_path,
+            segment,
+            epoch_index,
+            filter_options=filter_options,
+        )
+    except ValueError as exc:
+        abort(400, str(exc))
+    except Exception as exc:
+        abort(500, f"Failed to compute PSD: {exc}")
 
     return jsonify(payload)
 

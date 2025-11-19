@@ -85,6 +85,13 @@ button:hover {
   font-style: italic;
 }
 
+.segment-note {
+  width: 100%;
+  font-size: 0.9rem;
+  color: #555;
+  margin: 0.2rem 0;
+}
+
 .viewer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 200px;
@@ -92,7 +99,8 @@ button:hover {
   align-items: stretch;
 }
 
-#plot {
+#plot,
+#psd-plot-section {
   background-color: white;
   border-radius: 0.5rem;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
